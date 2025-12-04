@@ -1,6 +1,7 @@
 package sockets
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -22,6 +23,13 @@ func HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-ctx.Done()
+	}()
 
 	log.Println("client connected")
 	for {
@@ -47,6 +55,12 @@ type MessageType struct {
 	Message json.RawMessage
 }
 
+// ResponseMessage represents a message sent from server to client
+type ResponseMessage struct {
+	Type    string `json:"type"`
+	Message any    `json:"message"`
+}
+
 func socketEventHandler(conn *websocket.Conn, message []byte) {
 	var msg MessageType
 	err := json.Unmarshal(message, &msg)
@@ -54,6 +68,36 @@ func socketEventHandler(conn *websocket.Conn, message []byte) {
 		log.Println("Error decoding the message")
 		return
 	}
-	conn.WriteJSON("Hello! From server")
-	fmt.Println(string(msg.Message))
+	switch msg.Type {
+	case "Hello":
+		fmt.Println("Message Type: Hello")
+		fmt.Println(string(msg.Message))
+
+		response := ResponseMessage{
+			Type: "HelloResponse",
+			Message: map[string]any{
+				"status":   "success",
+				"message":  "Hello from server!",
+				"received": string(msg.Message),
+			},
+		}
+
+		if err := conn.WriteJSON(response); err != nil {
+			log.Println("write error: ", err)
+			return
+		}
+	default:
+		response := ResponseMessage{
+			Type: "DefaultResponse",
+			Message: map[string]any{
+				"status":  "received",
+				"message": "Message received by server",
+			},
+		}
+
+		if err := conn.WriteJSON(response); err != nil {
+			log.Println("write error: ", err)
+			return
+		}
+	}
 }
