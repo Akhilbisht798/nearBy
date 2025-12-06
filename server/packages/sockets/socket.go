@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/Akhilbisht798/nearbyMaps/packages/redis"
 	"github.com/gorilla/websocket"
 )
 
@@ -45,7 +46,7 @@ func HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		// 	log.Println("write error: ", err)
 		// 	break
 		// }
-		go socketEventHandler(conn, message)
+		socketEventHandler(conn, message)
 	}
 	log.Println("Client disconnected")
 }
@@ -86,6 +87,82 @@ func socketEventHandler(conn *websocket.Conn, message []byte) {
 			log.Println("write error: ", err)
 			return
 		}
+	case "UpdateLocation":
+		var locationData struct {
+			UserID    string  `json:"userId"`
+			Latitude  float64 `json:"lat"`
+			Longitude float64 `json:"lng"`
+		}
+
+		if err := json.Unmarshal(msg.Message, &locationData); err != nil {
+			log.Println("Error decoding location data:", err)
+			return
+		}
+		fmt.Println("User added: ", locationData.UserID)
+
+		// Store user location in Redis
+		if err := redis.AddUserLocation(locationData.UserID, locationData.Latitude, locationData.Longitude); err != nil {
+			log.Println("Error adding user location:", err)
+			conn.WriteJSON(ResponseMessage{
+				Type:    "LocationUpdateError",
+				Message: map[string]any{"error": err.Error()},
+			})
+			return
+		}
+
+		conn.WriteJSON(ResponseMessage{
+			Type: "LocationUpdated",
+			Message: map[string]any{
+				"status": "success",
+				"userId": locationData.UserID,
+			},
+		})
+	case "FindNearby":
+		var query struct {
+			Latitude  float64 `json:"lat"`
+			Longitude float64 `json:"lng"`
+			Radius    float64 `json:"radius"` // in meters
+		}
+
+		if err := json.Unmarshal(msg.Message, &query); err != nil {
+			log.Println("Error decoding query:", err)
+			return
+		}
+
+		// Default radius if not provided
+		if query.Radius == 0 {
+			query.Radius = 1000 // 1km default
+		}
+
+		// Find nearby users
+		nearbyUsers, err := redis.GetUsersNearby(query.Latitude, query.Longitude, query.Radius)
+		if err != nil {
+			log.Println("Error finding nearby users:", err)
+			conn.WriteJSON(ResponseMessage{
+				Type:    "NearbyUsersError",
+				Message: map[string]any{"error": err.Error()},
+			})
+			return
+		}
+
+		// Format response
+		users := make([]map[string]any, len(nearbyUsers))
+		for i, user := range nearbyUsers {
+			users[i] = map[string]any{
+				"userId":   user.Name,
+				"distance": user.Dist, // distance in meters
+				"lat":      user.Latitude,
+				"lng":      user.Longitude,
+			}
+		}
+
+		conn.WriteJSON(ResponseMessage{
+			Type: "NearbyUsers",
+			Message: map[string]any{
+				"users": users,
+				"count": len(users),
+			},
+		})
 	default:
 		response := ResponseMessage{
 			Type: "DefaultResponse",
